@@ -1,0 +1,138 @@
+name: Build espFULL ARM64
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: Run host unit tests before Android build
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      NDK_VERSION: '30.0.16248370'
+      JOBS: '2'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout sources and LFS files
+        uses: actions/checkout@v6
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - name: Locate project or extract uploaded ZIP
+        id: source
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import stat
+          import zipfile
+
+          workspace = pathlib.Path(os.environ['GITHUB_WORKSPACE']).resolve()
+          candidates = [workspace / 'espFULL', workspace]
+          project = next((p for p in candidates if (p / 'build.sh').is_file() and (p / 'src/main.cpp').is_file()), None)
+          if project is None:
+              archive = workspace / 'espFULL-Asset-Visuals.zip'
+              if not archive.is_file():
+                  raise SystemExit('Upload espFULL-Asset-Visuals.zip to the repository root, or unpack espFULL there.')
+              if not zipfile.is_zipfile(archive):
+                  raise SystemExit('Invalid ZIP. Check that this is the actual archive, not an HTML download page or Git LFS pointer.')
+              destination = pathlib.Path(os.environ['RUNNER_TEMP']) / 'espfull-source'
+              destination.mkdir(parents=True, exist_ok=True)
+              with zipfile.ZipFile(archive) as z:
+                  if sum(i.file_size for i in z.infolist()) > 4 * 1024**3:
+                      raise SystemExit('Unpacked archive exceeds 4 GiB')
+                  for info in z.infolist():
+                      path = pathlib.PurePosixPath(info.filename)
+                      if path.is_absolute() or '..' in path.parts or '\\' in info.filename:
+                          raise SystemExit('Unsafe ZIP path: ' + info.filename)
+                      if stat.S_ISLNK(info.external_attr >> 16):
+                          raise SystemExit('Symlinks are not supported in source ZIP')
+                  bad = z.testzip()
+                  if bad:
+                      raise SystemExit('ZIP CRC failed: ' + bad)
+                  z.extractall(destination)
+              project = destination / 'espFULL'
+          for name in ['build.sh', 'src/main.cpp', 'vendor/imgui/imgui.cpp', 'vendor/shadowhook/cpp/shadowhook.c']:
+              if not (project / name).is_file():
+                  raise SystemExit('Missing source file: ' + str(project / name))
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('directory=' + str(project) + '\n')
+          print('Project:', project)
+          PY
+          mkdir -p "$RUNNER_TEMP/espfull-logs" "$RUNNER_TEMP/espfull-package"
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang file binutils
+          clang++ --version
+
+      - name: Install pinned Android NDK
+        run: |
+          set -euo pipefail
+          sdkmanager --install "ndk;$NDK_VERSION"
+          ndk_path="$ANDROID_HOME/ndk/$NDK_VERSION"
+          test -x "$ndk_path/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"
+          echo "NDK=$ndk_path" >> "$GITHUB_ENV"
+          cat "$ndk_path/source.properties"
+
+      - name: Run host unit tests
+        if: github.event_name != 'workflow_dispatch' || inputs.run_tests
+        working-directory: ${{ steps.source.outputs.directory }}
+        run: |
+          set -euo pipefail
+          sh build.sh test 2>&1 | tee "$RUNNER_TEMP/espfull-logs/tests.log"
+
+      - name: Build Android ARM64 library
+        working-directory: ${{ steps.source.outputs.directory }}
+        run: |
+          set -euo pipefail
+          sh build.sh 2>&1 | tee "$RUNNER_TEMP/espfull-logs/build.log"
+          test -s build/libespfull.so
+          test -s build/libespfull.stripped.so
+          "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -h build/libespfull.so | tee "$RUNNER_TEMP/espfull-logs/elf-header.log"
+          grep -q 'AArch64' "$RUNNER_TEMP/espfull-logs/elf-header.log"
+
+      - name: Package library and runtime assets
+        working-directory: ${{ steps.source.outputs.directory }}
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/espfull-package"
+          mkdir -p "$package/lib/arm64-v8a"
+          cp build/libespfull.so build/libespfull.stripped.so "$package/lib/arm64-v8a/"
+          cp -a data config "$package/"
+          cp README.md "$package/"
+          printf 'Commit: %s\nNDK: %s\nABI: arm64-v8a\nAPI: 26\n' "$GITHUB_SHA" "$NDK_VERSION" > "$package/BUILD-INFO.txt"
+          cd "$package"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+
+      - name: Upload Android library and assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: espFULL-arm64-${{ github.run_number }}
+          path: ${{ runner.temp }}/espfull-package/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: espFULL-logs-${{ github.run_number }}
+          path: ${{ runner.temp }}/espfull-logs/
+          if-no-files-found: ignore
+          retention-days: 14
