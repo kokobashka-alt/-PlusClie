@@ -81,13 +81,30 @@ jobs:
           sudo apt-get install -y clang file binutils
           clang++ --version
 
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
       - name: Install pinned Android NDK
         run: |
           set -euo pipefail
-          sdkmanager --install "ndk;$NDK_VERSION"
-          ndk_path="$ANDROID_HOME/ndk/$NDK_VERSION"
-          test -x "$ndk_path/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$sdk_root" ]; then
+            echo "::error::Android SDK location is missing after SDK setup"
+            exit 1
+          fi
+          command -v sdkmanager
+          sdkmanager --sdk_root="$sdk_root" --install "ndk;$NDK_VERSION"
+          ndk_path="$sdk_root/ndk/$NDK_VERSION"
+          compiler="$ndk_path/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"
+          test -x "$compiler"
           echo "NDK=$ndk_path" >> "$GITHUB_ENV"
+          "$compiler" --version
           cat "$ndk_path/source.properties"
 
       - name: Run host unit tests
