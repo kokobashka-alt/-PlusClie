@@ -107,6 +107,25 @@ jobs:
           "$compiler" --version
           cat "$ndk_path/source.properties"
 
+      - name: Fix explicit NaN dependency in archived test
+        working-directory: ${{ steps.source.outputs.directory }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          path = Path('tests/test_trigger_runtime.cpp')
+          source = path.read_text()
+          if re.search(r'\bNAN\b', source):
+              if '#include <limits>' not in source:
+                  source = '#include <limits>\n' + source
+              source = re.sub(r'\bNAN\b', 'std::numeric_limits<float>::quiet_NaN()', source)
+              path.write_text(source)
+              print('Fixed missing explicit NaN declaration in', path)
+          else:
+              print('No NAN macro remains; no change needed')
+          PY
+
       - name: Run host unit tests
         if: github.event_name != 'workflow_dispatch' || inputs.run_tests
         working-directory: ${{ steps.source.outputs.directory }}
