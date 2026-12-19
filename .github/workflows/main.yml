@@ -126,6 +126,25 @@ jobs:
               print('No NAN macro remains; no change needed')
           PY
 
+      - name: Fix camera host-test link dependencies
+        working-directory: ${{ steps.source.outputs.directory }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('build.sh')
+          source = path.read_text()
+          old = 'clang++ -std=c++20 -Wall -Wextra -O1 -Isrc tests/test_camera_fx.cpp src/game/camera_fx.cpp -o build/host/test_camera_fx'
+          new = 'clang++ -std=c++20 -Wall -Wextra -O1 -Itests/stubs -Isrc tests/test_camera_fx.cpp src/game/camera_fx.cpp src/platform/module.cpp -ldl -o build/host/test_camera_fx'
+          if new in source:
+              print('Camera host-test link already fixed')
+          elif source.count(old) == 1:
+              path.write_text(source.replace(old, new))
+              print('Linked platform/module.cpp and existing host Android logging stub')
+          else:
+              raise SystemExit('Camera host-test build command changed; inspect build.sh')
+          PY
+
       - name: Run host unit tests
         if: github.event_name != 'workflow_dispatch' || inputs.run_tests
         working-directory: ${{ steps.source.outputs.directory }}
